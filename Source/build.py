@@ -1,7 +1,7 @@
 """Build the shipped CUDA workers and optional portable terminal application."""
 
 from pathlib import Path
-import argparse, hashlib, json, os, re, shutil, subprocess, sys
+import argparse, hashlib, json, os, re, shutil, subprocess, sys, tempfile
 
 ROOT = Path(__file__).resolve().parent
 NATIVE = ROOT / "native"
@@ -47,6 +47,18 @@ def native_manifest(source=NATIVE):
     return digest(manifest)
 
 
+def compact_source(source):
+    """A copy of the native inputs whose sieve fits the shared memory of RTX 20 and GTX 16 cards."""
+    from turing_source import apply_turing_source
+
+    build_root = ROOT / "build"
+    build_root.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix="native-turing-", dir=build_root))
+    shutil.copytree(source, stage, dirs_exist_ok=True)
+    apply_turing_source(stage)
+    return stage
+
+
 def build(archs):
     version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.]+)?", version):
@@ -87,6 +99,9 @@ def build(archs):
 
         source = prepare(NATIVE, ROOT / "build")
     source_sha = native_manifest(source)
+    if 75 in archs:
+        turing_source = compact_source(source)
+        turing_sha = native_manifest(turing_source)
     bins = FRONTEND / "bin"
     bins.mkdir(exist_ok=True)
     flags = [
@@ -122,7 +137,13 @@ def build(archs):
             continue
         suffix = ".exe" if os.name == "nt" else ""
         output = bins / f"pgn68-worker-sm{arch}-k64{suffix}"
-        command = [nvcc, *flags, f"-arch=sm_{arch}", f"-DPGN_RELEASE_BUILD_ARCH={arch}"]
+        if arch == 75:
+            # nvcc rejects -dlto together with an explicit -gencode.
+            target = [flag for flag in flags if flag != "-dlto"]
+            target.append("-gencode=arch=compute_75,code=sm_75")
+        else:
+            target = [*flags, f"-arch=sm_{arch}"]
+        command = [nvcc, *target, f"-DPGN_RELEASE_BUILD_ARCH={arch}"]
         if os.name == "nt":
             command += [
                 "-Xcompiler=/MT",
@@ -136,7 +157,7 @@ def build(archs):
                 command += ["-ccbin", compiler]
             command += ["-Xlinker=-rpath", "-Xlinker=$ORIGIN/../lib", "-ldl"]
         command += ["search_worker.cu", "-o", str(output)]
-        subprocess.run(command, cwd=source, check=True)
+        subprocess.run(command, cwd=turing_source if arch == 75 else source, check=True)
         image_sha = digest(output)
         for profile in (8, 16, 32, 64):
             target = bins / f"pgn68-worker-sm{arch}-k{profile}{suffix}"
@@ -146,7 +167,7 @@ def build(archs):
                 "schema": "PGN_NATIVE_MODULE_METADATA_V1",
                 "resident_job_schema": "SCOUT_RESIDENT_JOB_V1",
                 "image_sha256": image_sha,
-                "source_manifest_sha256": source_sha,
+                "source_manifest_sha256": turing_sha if arch == 75 else source_sha,
                 "gap_runtime_schema": "PGN_NATIVE_GAP_RUNTIME_V1",
                 "profile_k": profile,
                 "build_arch": arch,
@@ -252,7 +273,7 @@ def package():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "--archs", default="86,120", help="Comma-separated CUDA targets, default86,120"
+        "--archs", default="75,86,120", help="Comma-separated CUDA targets, default 75,86,120"
     )
     parser.add_argument(
         "--package",
@@ -266,7 +287,7 @@ if __name__ == "__main__":
     )
     options = parser.parse_args()
     targets = [int(part) for part in options.archs.split(",")]
-    if not targets or any(arch not in (86, 120) for arch in targets):
+    if not targets or any(arch not in (75, 86, 120) for arch in targets):
         parser.error("Unsupported requested build target")
     sys.path.insert(0, str(FRONTEND))
     if options.proof_wheel:

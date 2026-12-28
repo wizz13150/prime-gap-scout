@@ -8,6 +8,7 @@ import os
 import hashlib, json, re, struct
 from pgn_threshold_policy import pin_range, verify_pin, at_position
 from pgn_artifact_lease import file_digest
+from pgn_cards import ENGINE_ARCHITECTURES
 
 PROTOCOL = "PGN_NATIVE_GAP_RUNTIME_V1"
 MODULE_SCHEMA = "PGN_NATIVE_MODULE_METADATA_V1"
@@ -240,10 +241,7 @@ def module_metadata(worker):
     m["source_manifest_sha256"] = _digest(m.get("source_manifest_sha256"))
     if int(m.get("profile_k", 0)) not in (8, 16, 32, 64) or int(
         m.get("build_arch", 0)
-    ) not in (
-        86,
-        120,
-    ):
+    ) not in ENGINE_ARCHITECTURES:
         raise ValueError("Invalid module profile/architecture metadata")
     if file_digest(worker, release_artifact=True) != m["image_sha256"]:
         raise ValueError("Native image differs from module metadata")

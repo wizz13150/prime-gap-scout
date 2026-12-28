@@ -3,8 +3,9 @@
 import re
 
 # RTX 40 (8.9) runs the sm86 image: same major version, and its compiled code is identical.
-ENGINES = {(8, 6): 86, (8, 9): 86, (12, 0): 120}
-SUPPORTED_CARDS = "RTX 30, RTX 40 and RTX 50"
+ENGINES = {(7, 5): 75, (8, 6): 86, (8, 9): 86, (12, 0): 120}
+ENGINE_ARCHITECTURES = tuple(sorted(set(ENGINES.values())))
+SUPPORTED_CARDS = "RTX 20, GTX 16, RTX 30, RTX 40 and RTX 50"
 
 
 def engine_architecture(device):

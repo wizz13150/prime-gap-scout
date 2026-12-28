@@ -15,15 +15,15 @@ frontend/lib/proof directory and its fingerprinted manifest.
 
 Windows wheel (use an x64 Native Tools Command Prompt):
   python -m pip download --only-binary=:all: --no-deps --platform win_amd64 --python-version 312 --implementation cp --abi cp312 --dest dependencies python-flint==0.7.1
-  python build.py --proof-wheel dependencies/python_flint-0.7.1-cp312-cp312-win_amd64.whl --archs 86,120 --package
+  python build.py --proof-wheel dependencies/python_flint-0.7.1-cp312-cp312-win_amd64.whl --archs 75,86,120 --package
 
 Ubuntu wheel (activate your Python virtual environment):
   python -m pip download --only-binary=:all: --no-deps --platform manylinux2014_x86_64 --python-version 312 --implementation cp --abi cp312 --dest dependencies python-flint==0.7.1
-  CXX=g++-13 python build.py --proof-wheel dependencies/python_flint-0.7.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl --archs 86,120 --package
+  CXX=g++-13 python build.py --proof-wheel dependencies/python_flint-0.7.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl --archs 75,86,120 --package
 
 If the matching proof runtime is already bundled, omit --proof-wheel.
-Use --archs 86 (RTX 30, RTX 40) or --archs 120 (RTX 50) to compile only one
-supported architecture.
+Use --archs 75 (RTX 20, GTX 16), --archs 86 (RTX 30, RTX 40) or --archs 120
+(RTX 50) to compile only one supported architecture.
 Results: build/windows/pgn68/ or build/ubuntu/pgn68/. Copy the COMPLETE directory.
 The native build permits four compiler tasks per architecture and does not
 modify GPU settings. Limit the selected architectures when building on a
