@@ -6,6 +6,8 @@ import tempfile
 import threading
 import time
 
+from pgn_cards import join_inventories
+
 
 def decode_devices(text):
     try:
@@ -93,3 +95,25 @@ class IdleDeviceProbe:
         self.finished = True
         self.stdout.close()
         self.stderr.close()
+
+
+class IdleCardProbe:
+    """Ask every engine for its cards at once; one answer when all of them are done."""
+
+    def __init__(self, workers, **options):
+        self.error = None
+        self.probes = [IdleDeviceProbe([str(worker), "--device-info"], **options) for worker in workers]
+
+    def poll(self):
+        answers = [probe.poll() or (RuntimeError(probe.error) if probe.error else None) for probe in self.probes]
+        if None in answers:
+            return None
+        try:
+            return join_inventories(answers)
+        except RuntimeError as problem:
+            self.error = str(problem)
+            return None
+
+    def close(self):
+        for probe in self.probes:
+            probe.close()

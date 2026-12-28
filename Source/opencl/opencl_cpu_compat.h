@@ -37,7 +37,7 @@ inline uint clz(uint value) {
 #define __constant constexpr
 #define __global
 #define __local
-#include "../src/engine/prime_gap_opencl/kernels.cl"
+#include "kernels.cl"
 #undef PGN_RADIX
 } // namespace pgn_cpu
 
@@ -54,7 +54,7 @@ using pgn_cpu::pgn_global_marks;
 using pgn_cpu::pgn_local_marks;
 using pgn_cpu::pgn_squares;
 #define PGN_RADIX 24
-#include "../src/engine/prime_gap_opencl/kernels.cl"
+#include "kernels.cl"
 #undef PGN_RADIX
 } // namespace pgn_cpu24
 

@@ -10,6 +10,7 @@ The CPU terminal-key backend, wallet, shares and network model are not imported.
 import math
 from decimal import Decimal, localcontext, ROUND_CEILING
 
+from pgn_cards import engine_for_capability
 from rich import box
 from rich.align import Align
 from rich.console import Console as RichConsole, Group
@@ -306,6 +307,7 @@ def render(state, width=110, height=30):
         host_label += " · Tailscale"
     arch = state.get("compute_capability", state.get("arch", state.get("compute", "—")))
     arch = safe(arch)
+    opencl = engine_for_capability(arch) == "opencl"
     if arch != "—" and not arch.lower().startswith("sm"):
         arch = "sm_" + arch.replace(".", "")
     memory = _int(state.get("vram_mib"))
@@ -335,7 +337,7 @@ def render(state, width=110, height=30):
         ),
     )
     details.add_row(
-        Text("CUDA " + arch + "   " + driver_label, no_wrap=True, overflow="ellipsis"),
+        Text("OpenCL" if opencl else "CUDA " + arch + "   " + driver_label, no_wrap=True, overflow="ellipsis"),
         Text(
             "VRAM " + memory_text + "   Core " + clock(core) + " / Mem " + clock(mem),
             no_wrap=True,

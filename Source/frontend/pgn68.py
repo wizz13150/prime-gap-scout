@@ -43,7 +43,14 @@ if getattr(sys, "frozen", False) and (_ui_dir / "console_ui.py").is_file():
     Dashboard = sys.modules["console_ui"].Dashboard
 else:
     from console_ui import Dashboard
-from pgn_cards import SUPPORTED_CARDS, engine_architecture
+from pgn_cards import (
+    SUPPORTED_CARDS,
+    capability_line,
+    card_environment,
+    engine_architecture,
+    engine_name,
+    join_inventories,
+)
 from pgn_launcher import launcher_requested
 from pgn_output import default_output_base, complete_counts_text, top_rows
 from pgn_session import SessionStore, SessionControllerLock, read_session_metadata
@@ -124,8 +131,8 @@ def apply_new_parameters(args, values):
 
 def argument_parser():
     parser = argparse.ArgumentParser(
-        description="Local67..95-bit prime-gap search on one CUDA GPU; no PGN network submission.",
-        epilog="Searches67..95-bit ranges with automatic bit and threshold transitions. Native plans verify memory, effective threshold and worker identity before launch. GPU: RTX 30, RTX 40 or RTX 50. No clock/power/fan changes.",
+        description="Local67..95-bit prime-gap search on one graphics card; no PGN network submission.",
+        epilog="Searches67..95-bit ranges with automatic bit and threshold transitions. Native plans verify memory, effective threshold and worker identity before launch. Graphics cards: " + SUPPORTED_CARDS + ". No clock/power/fan changes.",
     )
     parser.add_argument(
         "--version", action="version", version="Prime Gap Scout " + VERSION
@@ -138,7 +145,7 @@ def argument_parser():
         help="Choose a visible GPU index from --list-gpus (default0); no automatic best-GPU selection",
     )
     parser.add_argument(
-        "--list-gpus", action="store_true", help="List visible CUDA devices and exit"
+        "--list-gpus", action="store_true", help="List the graphics cards and exit"
     )
     parser.add_argument(
         "--start",
@@ -347,7 +354,32 @@ def child_options():
     return {"start_new_session": True}
 
 
-def enumerate_gpus(worker):
+def discovery_workers(explicit=None):
+    """The engines that name the cards: one CUDA engine for every NVIDIA card, and the OpenCL engine."""
+    if explicit:
+        return [resolve_worker(explicit)]
+    workers = []
+    for choice in ((None,), (None, "opencl", 64)):
+        try:
+            workers.append(resolve_worker(*choice))
+        except RuntimeError as error:
+            missing = error
+    if not workers:
+        raise missing
+    return workers
+
+
+def enumerate_gpus(workers):
+    answers = []
+    for worker in workers:
+        try:
+            answers.append(ask_devices(worker))
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+            answers.append(error)
+    return join_inventories(answers)
+
+
+def ask_devices(worker):
     result = subprocess.run(
         [str(worker), "--device-info"],
         capture_output=True,
@@ -375,15 +407,9 @@ def select_gpu(devices, index):
         raise RuntimeError(
             "No engine for this graphics card. Supported: " + SUPPORTED_CARDS
         )
-    uuid = device.get("uuid", "")
-    if not re.fullmatch(
-        r"GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", uuid
-    ):
-        raise RuntimeError(
-            "Worker did not provide an authentic device UUID; refusing ambiguous GPU selection"
-        )
     environment = os.environ.copy()
-    environment["CUDA_VISIBLE_DEVICES"] = uuid
+    environment.pop("SCOUT_OPENCL_CARD", None)
+    environment.update(card_environment(device))
     return device, environment
 
 
@@ -796,7 +822,7 @@ def run_diagnostic(worker, environment, folder, benchmark=False):
     command = [str(worker), mode, "--device", "0", "--output-directory", str(folder)]
     from pgn_owned import run_checked
 
-    gpu_uuid = environment["CUDA_VISIBLE_DEVICES"]
+    gpu_uuid = environment.get("SCOUT_OPENCL_CARD") or environment["CUDA_VISIBLE_DEVICES"]
     with (folder / "worker.log").open("x", encoding="utf-8") as output:
         code, owner_receipt = run_checked(
             command, environment, gpu_uuid, folder, output, timeout=180
@@ -931,7 +957,7 @@ def brian_report(
     return (
         "======== PRIME GAP REPORT ========\n\n"
         f"Name: {clean_name}\nStart time: {started.isoformat()}\nEnd time: {ended.isoformat()}\n"
-        f"GPU: {device['model']}\nGPU index: {args.gpu}\nCUDA capability: {device['cc_major']}.{device['cc_minor']}\n"
+        f"GPU: {device['model']}\nGPU index: {args.gpu}\n{capability_line(device)}\n"
         f"GPU UUID: {device['uuid']}\nSession ID: {getattr(args, '_session_id', '--')}\n"
         f"GPU memory: {int(device['vram_bytes']) // (1024 * 1024)} MiB\nCUDA driver API version: {device.get('cuda_driver_api_version', device.get('driver_version', '--'))}\n"
         f"Target gap size: {detail_description}\nCount threshold: {count_description}\n"
@@ -1105,13 +1131,10 @@ def idle_menu_before_gpu(args, parser):
             desk.update(state, force=True)
             if not keys.available:
                 return None
-            from pgn_idle_device import IdleDeviceProbe
+            from pgn_idle_device import IdleCardProbe
 
             try:
-                probe = IdleDeviceProbe(
-                    [str(resolve_worker(args.worker)), "--device-info"],
-                    options=child_options(),
-                )
+                probe = IdleCardProbe(discovery_workers(args.worker), options=child_options())
             except (OSError, RuntimeError) as error:
                 state["gpu_name"] = "GPU discovery unavailable: " + str(error)
             while True:
@@ -1450,13 +1473,13 @@ def _main(argv=None):
                 args.length = None
                 validate_range(args, parser)
             startup_phase = "resolve worker"
-            discovery = resolve_worker(args.worker)
+            discovery = discovery_workers(args.worker)
             startup_phase = "discover GPUs"
             gpu_info, devices = enumerate_gpus(discovery)
             if args.list_gpus:
                 for dev in devices:
                     print(
-                        f"{dev['index']}: {dev['model']} | sm{dev['cc_major']}{dev['cc_minor']} | {int(dev['vram_bytes'])//(1024*1024):,} MiB"
+                        f"{dev['index']}: {dev['model']} | {capability_line(dev)} | {int(dev['vram_bytes'])//(1024*1024):,} MiB"
                     )
                 return 0
             if store:
@@ -1520,7 +1543,7 @@ def _main(argv=None):
                 print("Actual output folder:", folder)
             if args.self_test or args.fermat_diagnostic:
                 worker = resolve_worker(
-                    args.worker, f"sm{engine_architecture(device)}", 64
+                    args.worker, engine_name(engine_architecture(device)), 64
                 )
                 diagnostic = folder / ("diagnostic-" + str(time.time_ns()))
                 run_diagnostic(
@@ -1740,7 +1763,7 @@ def _main(argv=None):
 
                 entry = store.meta["next_range"]
                 desired_gpu = int(entry["configuration"].get("gpu_index", args.gpu))
-                fresh_info, fresh_devices = enumerate_gpus(resolve_worker(args.worker))
+                fresh_info, fresh_devices = enumerate_gpus(discovery_workers(args.worker))
                 if entry["configuration"].get("gpu_uuid"):
                     match = [
                         d

@@ -155,7 +155,7 @@ def refresh_context(context):
             for profile in (8, 16, 32, 64):
                 try:
                     paths[str(profile)] = str(
-                        resolve_worker(None, f"sm{engine_for_capability(cc)}", profile)
+                        resolve_worker(None, engine_for_capability(cc), profile)
                     )
                 except RuntimeError:
                     pass
