@@ -47,6 +47,13 @@ static inline PgnNumber pgn_sub(PgnNumber a, PgnNumber b) {
 #ifndef PGN_RADIX
 #define PGN_RADIX 32
 #endif
+#ifndef PGN_MAX_BITS
+#define PGN_MAX_BITS 71
+#define PGN_DEFAULT_MAX_BITS
+#endif
+#if PGN_MAX_BITS > 71 && PGN_RADIX != 32
+#error Extended ranges require radix 32
+#endif
 #if PGN_RADIX == 24
 #define PGN_MASK 0x00ffffffu
 #elif PGN_RADIX == 32
@@ -113,6 +120,8 @@ static inline void pgn_mul_add(uint *t, PgnNumber a, uint b) {
 
 static inline PgnNumber pgn_square_raw(PgnNumber a, PgnNumber n, uint inverse) {
     PGN_SQUARE_COUNT();
+    // With B = 2^32, t < a+n is preserved by (t + a*b + n*q)/B.
+    // b,q < B and a+n < 2^96, so the numerator fits in four words.
     uint t[4] = {0, 0, 0, 0};
     for (uint i = 0; i < 3; ++i) {
         pgn_mul_add(t, a, a.word[i]);
@@ -161,6 +170,11 @@ static inline PgnNumber pgn_power_shift(PgnNumber a, PgnNumber n, uint bits, flo
 #endif
     // At most 14 bits per step. The estimate is within one quotient unit.
     // Integer carries and correction determine the exact residue.
+#if PGN_MAX_BITS > 71
+    // Dropping the low limb changes a/n by less than 1/(4*2^32).
+    // CL1.2 rounding, including division within 2.5 ulps, gives error < 1/32
+    // after scaling. Thus -n < a*scale-q*n < 2n < 2^96.
+#endif
     while (bits) {
         const uint shift = bits < 14u ? bits : 14u;
         const uint scale = 1u << shift;
@@ -240,9 +254,10 @@ static inline int pgn_euler(PgnNumber raw) {
     PgnNumber one;
     uint next;
     PgnNumber value = pgn_euler_seed(raw, n, &one, &next);
-#if PGN_RADIX == 32
+#if PGN_RADIX == 32 && PGN_MAX_BITS <= 88
     // Two exponent bits use two squares and a shift of at most three.
-    // With n < 2^71 and R = 2^96, REDC(a^2) < 2n for a < 16n.
+    // For a < 16n and n < 2^88, a^2 < 256*n^2 < n*R (R = 2^96).
+    // REDC(a^2) < 2n, and a shift by at most three restores a < 16n.
     while (next >= 2u) {
         value = pgn_square_raw(value, n, inverse);
         value = pgn_square_raw(value, n, inverse);
@@ -255,6 +270,8 @@ static inline int pgn_euler(PgnNumber raw) {
     value = pgn_reduce(value, pgn_shift_small(n, 2u));
     value = pgn_reduce(pgn_reduce(value, pgn_shift_small(n, 1u)), n);
 #else
+    // Reduced a < n gives REDC(a^2) < n + n^2/R < 2n.
+    // For n < R/2 the unreduced square and the doubled residue both fit.
     while (next) {
         value = pgn_square(value, n, inverse);
         if (pgn_bit(raw, next--))
@@ -351,7 +368,22 @@ static inline uint pgn_mod(uint value, uint p, uint reciprocal) {
     return r >= p ? r - p : r;
 }
 
+#if PGN_MAX_BITS > 71
+static inline uint pgn_root_append(uint rem, uint word, uint p, uint reciprocal, uint radix) {
+    // (p-1)*radix + (p-1) < p^2 < 2^33, hence at most one carry.
+    const ulong combined = (ulong)rem * radix + pgn_mod(word, p, reciprocal);
+    const uint folded = pgn_mod((uint)combined, p, reciprocal) + (uint)(combined >> 32) * radix;
+    return folded >= p ? folded - p : folded;
+}
+#endif
+
 static inline uint pgn_root(PgnNumber origin, uint p, uint reciprocal) {
+#if PGN_MAX_BITS > 71
+    const uint radix = 0u - p * reciprocal;
+    uint rem = pgn_mod(origin.word[2], p, reciprocal);
+    rem = pgn_root_append(rem, origin.word[1], p, reciprocal, radix);
+    return pgn_root_append(rem, origin.word[0], p, reciprocal, radix);
+#else
     // The upper origin word is at most 128, including alignment. For p <= 80000,
     // the final two-limb dividend has at most one carry past bit 31.
     const uint radix = 0u - p * reciprocal;
@@ -360,6 +392,7 @@ static inline uint pgn_root(PgnNumber origin, uint p, uint reciprocal) {
     const ulong combined = (ulong)high * radix + pgn_mod(origin.word[0], p, reciprocal);
     const uint rem = pgn_mod((uint)combined, p, reciprocal) + (uint)(combined >> 32) * radix;
     return rem >= p ? rem - p : rem;
+#endif
 }
 
 static inline uint pgn_first_from_residue(uint rem, __global const uint *row, uint *phase) {
@@ -376,6 +409,7 @@ static inline uint pgn_first_mark(PgnNumber origin, __global const uint *row, ui
 }
 
 static inline uint pgn_seeded_root(uint seed, uint delta, uint p, uint reciprocal) {
+    // The host chooses the 2^32 bank; seed and the low-word residue are < p.
     const uint rem = seed + pgn_mod(delta, p, reciprocal);
     return rem >= p ? rem - p : rem;
 }
@@ -387,6 +421,7 @@ static inline void pgn_pattern_words(__local uint *tile, uint lane, uint lanes,
     for (uint i = 0u; i < count; ++i) {
         const uint p = pgn_period[i];
         const uint r = pgn_root(origin, p, pgn_period_reciprocal[i]);
+        // The periods are < 2^16 and their inverses < 2^15.
         phase[i] = pgn_mod(r * pgn_period_inverse[i] + lane, p, pgn_period_reciprocal[i]);
     }
     // Each pattern phase covers three words. Every period exceeds the group size.
@@ -503,6 +538,7 @@ __kernel void pgn_sieve(uint lo, uint mid, uint hi, uint span,
     const __global uint *roots = 0;
 #endif
 #endif
+
     const uint lanes = (uint)get_local_size(0);
     const uint group = (uint)get_group_id(0);
     const uint offset = group * PGN_TILE_SPAN;
@@ -841,4 +877,9 @@ __kernel void pgn_walk_part(uint lo, uint mid, uint hi, ulong class_origin, ulon
     }
 }
 #endif
+#endif
+
+#ifdef PGN_DEFAULT_MAX_BITS
+#undef PGN_DEFAULT_MAX_BITS
+#undef PGN_MAX_BITS
 #endif

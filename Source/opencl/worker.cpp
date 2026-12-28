@@ -5,7 +5,8 @@
 #include "../native/memory_plan.h"
 #include "../native/portable_platform.h"
 #include "../native/resident_protocol.h"
-#include "../native/scout_version.h"
+#include "scout_version.h"
+#include "../native/exact_prime_proof.h"
 
 #define __host__
 #define __device__
@@ -22,6 +23,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <iomanip>
 #include <iostream>
@@ -55,11 +57,24 @@ constexpr uint32_t gapCapacity = 4095;
 constexpr uint32_t defaultAuditSm = 82;
 constexpr uint64_t fixtureLimit = 1048576;
 constexpr size_t lanes = 64;
-constexpr uint32_t highWordEnd = 128;
+constexpr uint32_t highWordEnd = 1u << 31;
 constexpr uint64_t localMemoryRequired = 16u * 1024u;
 
 uint64_t low64(Number n) {
     return (uint64_t(n.word[1]) << 32) | n.word[0];
+}
+
+uint32_t kernelBits(Number start) {
+    // All candidates in an admitted job share the requested high word.
+    if (start.word[2] < (1u << (71 - 64)))
+        return 71;
+    return start.word[2] < (1u << (88 - 64)) ? 88 : 95;
+}
+
+uint32_t root(Number n, uint32_t p, uint32_t reciprocal) {
+    if (kernelBits(n) == 71)
+        return pgn_cpu::pgn_root(n, p, reciprocal);
+    return pgn_cpu95::pgn_root(pgn_cpu95::pgn_number(n.word[0], n.word[1], n.word[2]), p, reciprocal);
 }
 
 Number withOffset(Number base, uint64_t offset) {
@@ -214,7 +229,7 @@ struct Tables {
             const uint32_t reciprocal = primes[3u * i + 1u];
             // Each bank moves the origin forward by one low word.
             const uint32_t radix = 0u - p * reciprocal;
-            uint32_t seed = pgn_cpu::pgn_root(origin, p, reciprocal);
+            uint32_t seed = root(origin, p, reciprocal);
             for (size_t idx = i; idx < seeds.size(); idx += count) {
                 seeds[idx] = seed;
                 seed += radix;
@@ -249,30 +264,40 @@ struct Batch {
     }
 };
 
-bool cpuPrime(Number n) {
-    return pgn_mr96::prime12(low64(n), n.word[2]) == 1;
+bool needsExactProof(Number n) {
+    return scout::needsEndpointProof(low64(n), n.word[2]);
+}
+
+int screenPrime(Number n) {
+    return pgn_mr96::screen13(low64(n), n.word[2]);
 }
 
 bool euler(Number n, uint32_t radix) {
     if (radix == 24)
         return pgn_cpu24::pgn_euler(pgn_cpu24::pgn_number(n.word[0], n.word[1], n.word[2]));
-    return pgn_cpu::pgn_euler(n);
+    const uint32_t bits = kernelBits(n);
+    if (bits == 71)
+        return pgn_cpu::pgn_euler(n);
+    if (bits == 88)
+        return pgn_cpu88::pgn_euler(pgn_cpu88::pgn_number(n.word[0], n.word[1], n.word[2]));
+    return pgn_cpu95::pgn_euler(pgn_cpu95::pgn_number(n.word[0], n.word[1], n.word[2]));
 }
 
-void acceptDescriptor(const Range &range, const Batch &batch, std::vector<Gap> &rows, Result &out) {
-    // CUDA verifies every raw row before applying piece ownership and range clipping.
+void acceptDescriptor(const Range &range, const Batch &batch, std::vector<Gap> &rows, Result &out,
+                      scout::ExactPrimeProof &proof) {
+    // Like CUDA, screen the raw rows before clipping and prove the retained endpoints.
     for (const auto &row : rows) {
         const auto lower = withOffset(batch.origin, row[0]);
         const auto upper = withOffset(batch.origin, row[1]);
-        if (row[0] >= row[1] || lower.word[2] != upper.word[2] ||
-            !cpuPrime(lower) || !cpuPrime(upper))
+        if (row[0] >= row[1] || row[1] >= batch.searchEnd || lower.word[2] != upper.word[2] ||
+            screenPrime(lower) != 1 || screenPrime(upper) != 1)
             throw std::runtime_error("Descriptor proof rejected a candidate endpoint");
         for (auto low = low64(lower) + 2u; low < low64(upper); low += 2u) {
             if ((low % 3u + lower.word[2] % 3u) % 3u == 0 ||
                 (low % 5u + lower.word[2] % 5u) % 5u == 0)
                 continue;
             const auto inner = pgn_cpu::pgn_number(uint32_t(low), uint32_t(low >> 32), lower.word[2]);
-            if (pgn_cpu::pgn_euler(inner) && pgn_mr96::screen13(low, lower.word[2]) != 0)
+            if (euler(inner, 32) && screenPrime(inner) != 0)
                 throw std::runtime_error("Descriptor proof rejected a candidate interior");
         }
     }
@@ -281,17 +306,25 @@ void acceptDescriptor(const Range &range, const Batch &batch, std::vector<Gap> &
         const uint64_t lower = batch.offset + row[0];
         const uint64_t upper = batch.offset + row[1];
         if (row[0] >= batch.classOrigin && row[0] < batch.ownedEnd &&
-            lower < range.length && upper < range.length)
+            lower < range.length && upper < range.length) {
+            const auto first = withOffset(range.start, lower);
+            const auto last = withOffset(range.start, upper);
+            if ((needsExactProof(first) || needsExactProof(last)) &&
+                (!proof.prime(decimal(first)) || !proof.prime(decimal(last))))
+                throw std::runtime_error("Exact endpoint proof rejected a candidate; descriptor prefix not credited");
             out.gaps.push_back({lower, upper});
+        }
     }
 }
 
 class CpuScan {
     Tables tables;
     uint32_t radix;
+    scout::ExactPrimeProof &proof;
 
 public:
-    CpuScan(uint32_t sieveLocal, uint32_t wordRadix) : tables(sieveLocal), radix(wordRadix) {}
+    CpuScan(uint32_t sieveLocal, uint32_t wordRadix, scout::ExactPrimeProof &exact)
+        : tables(sieveLocal), radix(wordRadix), proof(exact) {}
 
     std::vector<Gap> scan(const Batch &b, pgn_cpu::PgnWalk walk, uint64_t rangeLength, Result &out,
                           const Batch *) {
@@ -306,12 +339,15 @@ public:
         if (tables.expanded)
             tables.seedRoots(b.origin, span, roots);
         const uint32_t *seeds = tables.expanded ? roots.data() : nullptr;
+        const bool wide = kernelBits(withOffset(b.origin, b.searchEnd - 1u)) != 71;
+        const auto sieve = wide ? pgn_cpu95::pgn_sieve : pgn_cpu::pgn_sieve;
+        const auto large = wide ? pgn_cpu95::pgn_large : pgn_cpu::pgn_large;
         for (group_id = 0; group_id * tileSpan < span; ++group_id)
-            pgn_sieve(b.origin.word[0], b.origin.word[1], b.origin.word[2], span,
+            sieve(b.origin.word[0], b.origin.word[1], b.origin.word[2], span,
                       tables.primes.data(), tables.medium, tables.patterns.data(),
                       bitmap.data(), 0u, tile.data(), seeds, tables.primeCount(), tables.expanded);
         for (group_id = 0; group_id * PGN_SEGMENT_SPAN < span; ++group_id)
-            pgn_large(b.origin.word[0], b.origin.word[1], b.origin.word[2], span,
+            large(b.origin.word[0], b.origin.word[1], b.origin.word[2], span,
                       tables.primes.data(), tables.medium, tables.primeCount(), bitmap.data(), 0u);
         for (uint id = 0; id < walk.jobs; ++id) {
             auto job = pgn_job(walk, id);
@@ -347,8 +383,11 @@ public:
             slot += represented;
             if (marked)
                 out.sieve[index / 32u] |= bit;
-            else if (cpuPrime(withOffset(b.origin, value)))
-                out.primes[index / 32u] |= bit;
+            else {
+                const auto n = withOffset(b.origin, value);
+                if (screenPrime(n) == 1 && (!needsExactProof(n) || proof.prime(decimal(n))))
+                    out.primes[index / 32u] |= bit;
+            }
         }
         return rows;
     }
@@ -397,8 +436,11 @@ bool isRadeon(const Device &device) {
 }
 
 std::string kernelOptions(bool radeon, bool irisXe, const GpuOptions &config,
-                          uint32_t sieveDivisor, bool expandedSieve) {
-    std::string options = "-cl-std=CL1.2 -DPGN_PART_WALK=1 -DPGN_RADIX=" + std::string(radeon ? "24" : "32");
+                          uint32_t sieveDivisor, bool expandedSieve, uint32_t bits) {
+    std::string options = "-cl-std=CL1.2 -DPGN_PART_WALK=1 -DPGN_RADIX=";
+    options += radeon && bits == 71 ? "24" : "32";
+    if (bits != 71)
+        options += " -DPGN_MAX_BITS=" + std::to_string(bits);
     if (irisXe)
         options += " -DPGN_IRIS_XE=1";
     if (config.countBitmap)
@@ -660,7 +702,7 @@ class GpuScan {
 
 public:
     GpuScan(const Runtime &runtime, const Device &device, size_t words, uint32_t sieveLocal,
-            const GpuOptions &config, std::string stop = {})
+            const GpuOptions &config, uint32_t bits, std::string stop = {})
         : tables(sieveLocal),
           local(device.vendor.find("Intel") != std::string::npos ? 32u : lanes),
           sieveWidth(!isIrisXe(device) ? cardSieveLanes : tables.expanded ? lanes : local),
@@ -674,7 +716,7 @@ public:
           stopFile(std::move(stop)),
           queue(runtime, device),
           program(queue.build(openclKernelSource,
-                              kernelOptions(isRadeon(device), irisXe, config, sieveDivisor, tables.expanded).c_str())),
+                              kernelOptions(isRadeon(device), irisXe, config, sieveDivisor, tables.expanded, bits).c_str())),
           sieve(program.kernel("pgn_sieve")), large(program.kernel("pgn_large")),
           walk(program.kernel("pgn_walk")), walkTail(program.kernel("pgn_walk_tail")),
           walkPart(program.kernel("pgn_walk_part")),
@@ -823,7 +865,7 @@ struct Plan {
         const auto requested = std::min(physical, range.length + remainder - cursor);
         const auto fromBase = withOffset(pgn_cpu::pgn_sub(range.start,
                                             pgn_cpu::pgn_number(uint32_t(remainder), 0u, 0u)), cursor);
-        const auto lead = pgn_cpu::pgn_root(fromBase, 420u, uint32_t((uint64_t(1) << 32) / 420u));
+        const auto lead = root(fromBase, 420u, uint32_t((uint64_t(1) << 32) / 420u));
         const auto origin = pgn_cpu::pgn_sub(fromBase, pgn_cpu::pgn_number(lead, 0u, 0u));
         return {origin, cursor - remainder - lead, lead, lead + owned * block, lead + requested,
                 lead + (clipped ? requested : physical)};
@@ -831,12 +873,10 @@ struct Plan {
 };
 
 Plan makePlan(const Range &range, bool cpu, uint32_t cut, uint32_t auditSm, uint32_t descriptorBlocks) {
-    if (range.start.word[2] >= highWordEnd)
-        throw std::runtime_error("Range starts at or above 2^71");
     const auto native = pgn_release_plan::range(low64(range.start), range.start.word[2],
                                                 range.length, descriptorBlocks);
     if (!native.valid)
-        throw std::runtime_error(std::string("Invalid CUDA source range: ") + native.reason);
+        throw std::invalid_argument(std::string("Invalid source interval: ") + native.reason);
     if (!cpu)
         return {pgn_release_plan::BlockNumbers, native.blocks, native.remainder, descriptorBlocks,
                 auditSm, native.tailClipped};
@@ -848,7 +888,7 @@ Plan makePlan(const Range &range, bool cpu, uint32_t cut, uint32_t auditSm, uint
 
 template <typename Scanner>
 double scanDescriptor(Scanner &scanner, const Range &range, const Plan &plan, uint32_t threshold,
-                      uint64_t first, Result &out, bool prefetch) {
+                      uint64_t first, Result &out, bool prefetch, scout::ExactPrimeProof &proof) {
     const auto batch = plan.batch(range, first);
     const uint64_t nextBlock = first + plan.descriptorBlocks;
     const auto next = prefetch && nextBlock < plan.blocks
@@ -858,16 +898,17 @@ double scanDescriptor(Scanner &scanner, const Range &range, const Plan &plan, ui
     auto rows = scanner.scan(batch, batch.geometry(threshold, owners), range.length, out,
                              next ? &*next : nullptr);
     const auto start = Clock::now();
-    acceptDescriptor(range, batch, rows, out);
+    acceptDescriptor(range, batch, rows, out, proof);
     return elapsedMs(start);
 }
 
 template <typename Scanner>
-double scanRange(Scanner &scanner, const Range &range, const Plan &plan, uint32_t threshold, Result &out) {
-    double proof = 0;
+double scanRange(Scanner &scanner, const Range &range, const Plan &plan, uint32_t threshold, Result &out,
+                 scout::ExactPrimeProof &proof) {
+    double elapsed = 0;
     for (uint64_t first = 0; first < plan.blocks; first += plan.descriptorBlocks)
-        proof += scanDescriptor(scanner, range, plan, threshold, first, out, true);
-    return proof;
+        elapsed += scanDescriptor(scanner, range, plan, threshold, first, out, true, proof);
+    return elapsed;
 }
 
 void printWords(const std::vector<uint32_t> &words) {
@@ -1083,7 +1124,7 @@ bool publishCheckpoint(const std::string &path, const Checkpoint &checkpoint) {
 
 template <typename Scanner>
 int searchCheckpointed(Scanner &scanner, const Range &range, const Plan &plan, const NativeJob &job,
-                       Checkpoint saved, uint32_t threshold, uint32_t emit) {
+                       Checkpoint saved, uint32_t threshold, uint32_t emit, scout::ExactPrimeProof &proof) {
     std::ofstream log;
     if (!job.logFile.empty()) {
         log.open(std::filesystem::u8path(job.logFile), std::ios::binary | std::ios::app);
@@ -1098,7 +1139,7 @@ int searchCheckpointed(Scanner &scanner, const Range &range, const Plan &plan, c
         for (uint64_t first = 0; first < plan.blocks; first += plan.descriptorBlocks) {
             checkStop(job.stopFile);
             Result result;
-            scanDescriptor(scanner, range, plan, threshold, first, result, false);
+            scanDescriptor(scanner, range, plan, threshold, first, result, false, proof);
             std::ostringstream lines;
             printCudaGaps(range, emit, result, lines);
             const auto payload = lines.str();
@@ -1161,9 +1202,71 @@ void listJson(const std::vector<Device> &devices) {
     std::cout << "]}\n";
 }
 
+bool supportsOpencl(const Device &device) {
+    return device.compiler_available && device.local_mem_bytes >= localMemoryRequired &&
+           device.max_work_group_size >= (isIrisXe(device) ? lanes : cardSieveLanes);
+}
+
+bool scoutCudaCard(const Device &device) {
+    const auto &cc = device.compute_capability;
+    return device.vendor_id == 0x10de &&
+           (cc.empty() || cc == "7.5" || cc == "8.6" || cc == "8.9" || cc == "12.0");
+}
+
+std::string cardIdentity(const Device &device) {
+    if (!device.uuid.empty())
+        return "OPENCL-UUID-" + device.uuid;
+    return device.pci_bus.empty() ? "" : "OPENCL-PCI-" + device.pci_bus;
+}
+
+int printDeviceInfo() {
+    std::vector<const Device *> cards;
+    std::optional<Runtime> runtime;
+    try {
+        runtime.emplace();
+    } catch (const std::runtime_error &) {
+        // A missing OpenCL loader or driver is an empty inventory.
+    }
+    if (runtime) {
+        for (const auto &device : runtime->devices()) {
+            if (device.discrete && supportsOpencl(device) && !scoutCudaCard(device) &&
+                !cardIdentity(device).empty())
+                cards.push_back(&device);
+        }
+    }
+    std::cout << "{\"schema\":\"pgn-device-info-1\",\"runtime_version\":0,\"driver_version\":0"
+              << ",\"visible_count\":" << cards.size() << ",\"devices\":[";
+    for (size_t i = 0; i < cards.size(); ++i) {
+        const auto &device = *cards[i];
+        std::cout << (i ? "," : "") << "{\"index\":" << i << ",\"model\":" << jsonText(device.name)
+                  << ",\"uuid\":" << jsonText(cardIdentity(device)) << ",\"cc_major\":0,\"cc_minor\":0"
+                  << ",\"vram_bytes\":" << device.global_mem_bytes << ",\"backend\":\"opencl\"}";
+    }
+    std::cout << "]}\n";
+    return 0;
+}
+
+const Device &selectCard(const Runtime &runtime, std::string_view identity, std::string_view driver) {
+    const Device *selected = nullptr;
+    for (const auto &device : runtime.devices()) {
+        const bool match = (!device.uuid.empty() && "OPENCL-UUID-" + device.uuid == identity) ||
+                           (!device.pci_bus.empty() && "OPENCL-PCI-" + device.pci_bus == identity);
+        if (!match || (!driver.empty() && device.driver != driver))
+            continue;
+        if (selected)
+            throw std::invalid_argument("SCOUT_OPENCL_CARD matches more than one OpenCL GPU");
+        selected = &device;
+    }
+    if (!selected)
+        throw std::invalid_argument("SCOUT_OPENCL_CARD does not match an available OpenCL GPU");
+    if (!supportsOpencl(*selected))
+        throw std::invalid_argument("The selected GPU lacks the required OpenCL 1.2 compiler or resources");
+    return *selected;
+}
+
 void usage() {
-    std::cout << "prime-gap-worker-opencl --list | --list-json | --self-test | --range <start> <length>\n"
-                 "  --device <index, exact name or card id> --gap-min <n> --emit-min-gap <n> --time\n"
+    std::cout << "pgn68-worker-opencl-k64 --device-info | --list-json | --self-test | --range <start> <length>\n"
+                 "  --device 0 (select the GPU with SCOUT_OPENCL_CARD) --gap-min <n> --emit-min-gap <n> --time\n"
                  "  --audit-sm <CUDA SM count> --descriptor-blocks <8|16|32|64>\n"
                  "  --sieve-local-limit <n>\n"
                  "  --guard-dispatch | --trace-dispatch [--walk-groups <1..256>]\n"
@@ -1171,13 +1274,14 @@ void usage() {
                  "  --queue-depth <1..4>\n"
                  "  --count-bitmap | --walk-parts\n"
                  "  [--plan] --start <decimal> --length <decimal> --profile-k <8|16|32|64>\n"
-                 "  --self-test --range <start> <length> [--fixture-cut <integers>] [--radix <24|32>]\n";
+                 "  --self-test --device 0 [--output-directory <path>] (GPU)\n"
+                 "  --self-test --range <start> <length> [--fixture-cut <integers>] [--radix <24|32>] (CPU)\n";
 }
 
 int run(int argc, char **argv) {
-    bool list = false, json = false, cpu = false, time = false;
+    bool list = false, json = false, selfTest = false, time = false, deviceOption = false;
     GpuOptions gpu;
-    std::string_view deviceSelector = "0";
+    std::string outputDirectory;
     uint32_t threshold = 960;
     uint32_t fixtureCut = 0, auditSm = 0, descriptorBlocks = 64, sieveLocal = sieveLimit;
     uint32_t radix = 0;
@@ -1198,12 +1302,19 @@ int run(int argc, char **argv) {
             usage();
             return 0;
         } else if (arg == "--version") {
-            std::cout << "prime-gap-worker-opencl " SCOUT_VERSION "\n";
+            std::cout << "pgn68-worker-opencl-k64 " SCOUT_VERSION "\n";
             return 0;
+        } else if (arg == "--device-info") {
+            return printDeviceInfo();
         } else if (arg == "--capabilities") {
             std::cout << "{\"schema\":\"pgn-engine-module-1\",\"id\":\"opencl-continuous-source-v1\","
                          "\"protocol\":\"phase0-source-1\",\"memory_plan\":true,"
-                         "\"gap_min_dynamic\":true,\"checkpoint_schema\":\"PGNS_GAP32_64B\","
+                         "\"gap_min_dynamic\":true,\"gap_min_floor\":30,\"bounded_scan\":true,"
+                         "\"word_tail_clipping\":true,\"single_low64_window\":true,"
+                         "\"supported_high_word_range\":[4,2147483647],\"bits_min\":67,\"bits_max\":95,"
+                         "\"build_arch\":0,\"profile_k\":64,\"backend\":\"opencl\","
+                         "\"host_verification\":true,\"self_test_compiled\":true,"
+                         "\"checkpoint_schema\":\"PGNS_GAP32_64B\","
                          "\"resident_schema\":\"SCOUT_RESIDENT_JOB_V1\"}\n";
             return 0;
         } else if (arg == "--plan") {
@@ -1247,7 +1358,9 @@ int run(int argc, char **argv) {
         } else if (arg == "--list-json") {
             list = json = true;
         } else if (arg == "--self-test") {
-            cpu = true;
+            selfTest = true;
+        } else if (arg == "--output-directory") {
+            outputDirectory = next();
         } else if (arg == "--time") {
             time = true;
         } else if (arg == "--trace-dispatch") {
@@ -1271,7 +1384,9 @@ int run(int argc, char **argv) {
                 throw std::runtime_error("Fixed walk groups must be between 1 and 256");
             gpu.fixedGroups = uint32_t(groups);
         } else if (arg == "--device") {
-            deviceSelector = next();
+            deviceOption = true;
+            if (next() != "0")
+                throw std::invalid_argument("Use --device 0 with SCOUT_OPENCL_CARD");
         } else if (arg == "--range") {
             const auto start = parseNumber(next());
             requested = Range{start, parseU64(next())};
@@ -1305,17 +1420,21 @@ int run(int argc, char **argv) {
             const auto maximum = arg == "--gap-min" ? uint64_t(INT32_MAX) : uint64_t(UINT32_MAX);
             if (minimum < 30 || minimum > maximum)
                 throw std::runtime_error("Gap threshold is outside the native worker limits");
-            if (arg == "--gap-min")
+            if (arg == "--gap-min") {
                 threshold = uint32_t(minimum);
-            else
-                emit = uint32_t(minimum);
+            }
+            emit = uint32_t(minimum);
         } else {
             throw std::invalid_argument("Unknown option: " + std::string(arg));
         }
     }
 
+    if (!outputDirectory.empty() && (!selfTest || requested))
+        throw std::invalid_argument("--output-directory requires a GPU self-test");
+    const bool gpuTest = selfTest && !requested && (deviceOption || !outputDirectory.empty());
+    const bool cpu = selfTest && !gpuTest;
     if (nativeMode) {
-        if (cpu || list || requested || !nativeStart || !nativeLength)
+        if (selfTest || list || requested || !nativeStart || !nativeLength)
             throw std::invalid_argument("Invalid decimal source interval");
         if (native.plan && (!native.stopFile.empty() || !native.stateFile.empty() || !native.logFile.empty()))
             throw std::invalid_argument("--plan cannot mutate or use search checkpoint/log/stop files.");
@@ -1324,10 +1443,6 @@ int run(int argc, char **argv) {
         requested = Range{*nativeStart, *nativeLength};
         auto interval = pgn_release_plan::range(low64(*nativeStart), nativeStart->word[2],
                                                 *nativeLength, descriptorBlocks);
-        if (nativeStart->word[2] >= highWordEnd) {
-            interval.valid = false;
-            interval.reason = "unsupported_high_word";
-        }
         if (!interval.valid) {
             if (native.plan)
                 printPlan(*requested, threshold, descriptorBlocks, interval, {});
@@ -1342,7 +1457,7 @@ int run(int argc, char **argv) {
     if (gpu.fixedGroups && !gpu.trace)
         throw std::runtime_error("Fixed walk groups require --trace-dispatch");
     if (list) {
-        if (cpu || requested)
+        if (selfTest || requested)
             throw std::runtime_error("Use --list on its own");
         const Runtime runtime;
         const auto &devices = runtime.devices();
@@ -1361,7 +1476,7 @@ int run(int argc, char **argv) {
             std::cout << "No OpenCL GPU found\n";
         return 0;
     }
-    if (!requested && !cpu) {
+    if (!requested && !selfTest) {
         usage();
         return 1;
     }
@@ -1370,18 +1485,23 @@ int run(int argc, char **argv) {
     const auto started = Clock::now();
     const auto fixture = Range{parseNumber("150034613206400186773"), 4097};
     const auto range = requested.value_or(fixture);
-    const auto plan = makePlan(range, cpu, fixtureCut, auditSm ? auditSm : (cpu ? 0u : defaultAuditSm),
+    const auto plan = makePlan(range, cpu || gpuTest, fixtureCut, auditSm ? auditSm : (cpu ? 0u : defaultAuditSm),
                                descriptorBlocks);
     const auto emitThreshold = emit.value_or(threshold);
     Result result;
+    scout::ExactPrimeProof proof;
     if (cpu) {
         if (range.length > fixtureLimit)
             throw std::runtime_error("CPU fixtures are limited to 1048576 integers");
         const size_t words = (size_t(range.length) + 31u) / 32u;
         result.sieve.resize(words);
         result.primes.resize(words);
-        CpuScan scanner(sieveLocal, radix ? radix : 32u);
-        scanRange(scanner, range, plan, threshold, result);
+        if (radix == 24 && kernelBits(range.start) != 71)
+            throw std::invalid_argument("Radix 24 is available only below 2^71");
+        if (needsExactProof(range.start))
+            proof.initialize();
+        CpuScan scanner(sieveLocal, radix ? radix : 32u, proof);
+        scanRange(scanner, range, plan, threshold, result, proof);
         if (!requested && threshold == 960 && result.gaps != std::vector<Gap>{{1000u, 2220u}})
             throw std::runtime_error("CPU fixture missed the known gap");
         if (!requested)
@@ -1397,40 +1517,28 @@ int run(int argc, char **argv) {
         return 0;
     }
 
-    const Runtime runtime;
-    const auto &devices = runtime.devices();
-    const Device *selected = nullptr;
-    if (!nativeMode && !deviceSelector.empty() &&
-        deviceSelector.find_first_not_of("0123456789") == std::string_view::npos) {
-        const auto index = parseU64(deviceSelector);
-        if (index < devices.size())
-            selected = &devices[size_t(index)];
-    } else {
-        for (const auto &device : devices) {
-            const bool identified = (!device.uuid.empty() && "OPENCL-UUID-" + device.uuid == deviceSelector) ||
-                                    (!device.pci_bus.empty() && "OPENCL-PCI-" + device.pci_bus == deviceSelector);
-            if (!(identified || (!nativeMode && device.name == deviceSelector)) ||
-                (!native.driver.empty() && device.driver != native.driver))
-                continue;
-            if (selected)
-                throw std::invalid_argument("Requested OpenCL GPU identity is ambiguous");
-            selected = &device;
-        }
+    const char *identity = std::getenv("SCOUT_OPENCL_CARD");
+    if (!identity || !*identity)
+        throw std::invalid_argument("Set SCOUT_OPENCL_CARD to the selected OPENCL-UUID or OPENCL-PCI identity");
+    std::optional<Runtime> runtime;
+    try {
+        runtime.emplace();
+    } catch (const std::runtime_error &error) {
+        throw std::invalid_argument(std::string("Cannot resolve SCOUT_OPENCL_CARD: ") + error.what());
     }
-    if (!selected || (nativeMode && (native.driver.empty() || !selected->discrete)))
-        throw std::invalid_argument("Requested OpenCL GPU or pinned driver was not found");
+    const auto &selected = selectCard(*runtime, identity, native.driver);
     if (nativeMode) {
         const auto interval = pgn_release_plan::range(low64(range.start), range.start.word[2],
                                                        range.length, descriptorBlocks);
         if (native.plan) {
             printPlan(range, threshold, descriptorBlocks, interval,
-                      nativeMemory(*selected, range, plan, sieveLocal, gpu));
+                      nativeMemory(selected, range, plan, sieveLocal, gpu));
             return 0;
         }
         const auto saved = readCheckpoint(range, threshold, native.stateFile);
         const Range remaining{withOffset(range.start, saved.positions), range.length - saved.positions};
         const auto tail = makePlan(remaining, false, 0, plan.auditSm, descriptorBlocks);
-        const auto memory = nativeMemory(*selected, remaining, tail, sieveLocal, gpu);
+        const auto memory = nativeMemory(selected, remaining, tail, sieveLocal, gpu);
         if (!memory.fits()) {
             std::cerr << "OpenCL memory admission refused: " << memory.reason << '\n';
             return 2;
@@ -1442,12 +1550,36 @@ int run(int argc, char **argv) {
                       << " checkpoint=" << native.stateFile << '\n';
             return 0;
         }
-        GpuScan scanner(runtime, *selected, bitmapWords(remaining, tail), sieveLocal, gpu, native.stopFile);
-        return searchCheckpointed(scanner, remaining, tail, native, saved, threshold, emitThreshold);
+        if (needsExactProof(range.start))
+            proof.initialize();
+        GpuScan scanner(*runtime, selected, bitmapWords(remaining, tail), sieveLocal, gpu,
+                        kernelBits(remaining.start), native.stopFile);
+        return searchCheckpointed(scanner, remaining, tail, native, saved, threshold, emitThreshold, proof);
     }
-    GpuScan scanner(runtime, *selected, bitmapWords(range, plan), sieveLocal, gpu);
+    if (needsExactProof(range.start))
+        proof.initialize();
+    GpuScan scanner(*runtime, selected, bitmapWords(range, plan), sieveLocal, gpu, kernelBits(range.start));
     auto &timing = scanner.times();
-    timing.proof = scanRange(scanner, range, plan, threshold, result);
+    timing.proof = scanRange(scanner, range, plan, gpuTest ? 960u : threshold, result, proof);
+    if (gpuTest) {
+        const bool passed = result.gaps == std::vector<Gap>{{1000u, 2220u}};
+        if (!outputDirectory.empty()) {
+            const auto directory = std::filesystem::u8path(outputDirectory);
+            std::filesystem::create_directories(directory);
+            const auto file = directory / "fermat-selftest.json";
+            if (std::filesystem::exists(file))
+                throw std::invalid_argument("The self-test output already exists");
+            std::ofstream output(file, std::ios::binary);
+            output << "{\"schema\":\"pgn68-fermat-selftest-1\",\"backend\":\"opencl\","
+                   << "\"scope\":\"known prime-gap search\",\"cases\":1,\"mismatches\":"
+                   << (passed ? 0 : 1) << ",\"passed\":" << (passed ? "true" : "false") << "}\n";
+            output.close();
+            if (!output)
+                throw std::runtime_error("Cannot write self-test result");
+        }
+        std::cout << (passed ? "[SELF-TEST] PASS OpenCL known gap\n" : "[SELF-TEST] FAILED OpenCL known gap\n");
+        return passed ? 0 : 7;
+    }
     if (time) {
         printCudaGaps(range, emitThreshold, result);
         printTime(timing, elapsedMs(started), range.length, result);
@@ -1461,10 +1593,10 @@ int guardedRun(int argc, char **argv) {
     try {
         return run(argc, argv);
     } catch (const std::invalid_argument &error) {
-        std::cerr << "prime-gap-worker-opencl: " << error.what() << '\n';
+        std::cerr << "pgn68-worker-opencl-k64: " << error.what() << '\n';
         return 1;
     } catch (const std::exception &error) {
-        std::cerr << "prime-gap-worker-opencl: " << error.what() << '\n';
+        std::cerr << "pgn68-worker-opencl-k64: " << error.what() << '\n';
         return 8;
     }
 }
@@ -1533,6 +1665,9 @@ int main() {
 #else
 int main(int argc, char **argv) {
 #endif
+#ifdef _WIN32
+    SetErrorMode(0x8003);
+#endif
     std::cout << std::unitbuf;
     try {
 #ifdef _WIN32
@@ -1564,7 +1699,7 @@ int main(int argc, char **argv) {
         return ownerMain(argc, argv);
 #endif
     } catch (const std::exception &error) {
-        std::cerr << "prime-gap-worker-opencl: " << error.what() << '\n';
+        std::cerr << "pgn68-worker-opencl-k64: " << error.what() << '\n';
         return 8;
     }
 }

@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace pgn_cpu {
+namespace pgn_cpu_builtins {
 using uint = std::uint32_t;
 using ulong = std::uint64_t;
 using uchar = std::uint8_t;
@@ -31,32 +31,43 @@ inline uint clz(uint value) {
     return count;
 }
 
+} // namespace pgn_cpu_builtins
+
 #define PGN_SQUARE_COUNT() ((void)++pgn_squares)
 #define PGN_OPENCL_CPU
 #define __kernel inline
 #define __constant constexpr
 #define __global
 #define __local
+
+namespace pgn_cpu {
+using namespace pgn_cpu_builtins;
 #include "kernels.cl"
 #undef PGN_RADIX
 } // namespace pgn_cpu
 
 namespace pgn_cpu24 {
-using pgn_cpu::uint;
-using pgn_cpu::ulong;
-using pgn_cpu::uchar;
-using pgn_cpu::atomic_or;
-using pgn_cpu::clz;
-using pgn_cpu::get_group_id;
-using pgn_cpu::get_local_size;
-using pgn_cpu::mul_hi;
-using pgn_cpu::pgn_global_marks;
-using pgn_cpu::pgn_local_marks;
-using pgn_cpu::pgn_squares;
+using namespace pgn_cpu_builtins;
 #define PGN_RADIX 24
 #include "kernels.cl"
 #undef PGN_RADIX
 } // namespace pgn_cpu24
+
+namespace pgn_cpu88 {
+using namespace pgn_cpu_builtins;
+#define PGN_MAX_BITS 88
+#include "kernels.cl"
+#undef PGN_MAX_BITS
+#undef PGN_RADIX
+} // namespace pgn_cpu88
+
+namespace pgn_cpu95 {
+using namespace pgn_cpu_builtins;
+#define PGN_MAX_BITS 95
+#include "kernels.cl"
+#undef PGN_MAX_BITS
+#undef PGN_RADIX
+} // namespace pgn_cpu95
 
 #undef __local
 #undef __global

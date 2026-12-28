@@ -51,10 +51,13 @@ constexpr ClUInt device_global_mem_size = 0x101f;
 constexpr ClUInt device_local_mem_size = 0x1023;
 constexpr ClUInt device_name = 0x102b;
 constexpr ClUInt device_vendor = 0x102c;
+constexpr ClUInt device_available = 0x1027;
+constexpr ClUInt device_compiler_available = 0x1028;
 constexpr ClUInt driver_version = 0x102d;
 constexpr ClUInt device_version = 0x102f;
 constexpr ClUInt device_vendor_id = 0x1001;
 constexpr ClUInt device_host_unified_memory = 0x1035;
+constexpr ClUInt device_opencl_c_version = 0x103d;
 constexpr ClUInt device_uuid_khr = 0x106a;
 constexpr ClUInt device_pci_bus_info_khr = 0x410f;
 constexpr ClUInt device_topology_amd = 0x4037;
@@ -314,6 +317,15 @@ Runtime::Runtime() : api_(std::make_shared<Api>()) {
             device.vendor = device_string(api, id, device_vendor);
             device.driver = device_string(api, id, driver_version);
             device.version = device_string(api, id, device_version);
+            const auto c_version = optional_bytes(api, id, device_opencl_c_version);
+            if (c_version.size() > 11) {
+                const std::string_view version(reinterpret_cast<const char*>(c_version.data()), c_version.size());
+                const bool cl12 = version.substr(0, 9) == "OpenCL C " &&
+                    (version[9] > '1' || (version[9] == '1' && version[11] >= '2'));
+                device.compiler_available = cl12 &&
+                    device_value<ClUInt>(api, id, device_available) &&
+                    device_value<ClUInt>(api, id, device_compiler_available);
+            }
             device.local_mem_bytes = device_value<ClULong>(api, id, device_local_mem_size);
             device.max_alloc_bytes = device_value<ClULong>(api, id, device_max_mem_alloc_size);
             device.global_mem_bytes = device_value<ClULong>(api, id, device_global_mem_size);
