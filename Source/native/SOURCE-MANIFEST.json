@@ -224,7 +224,7 @@
     {
       "file": "scout_version.h",
       "bytes": 43,
-      "sha256": "7CED29113D9307007C1E45CE10B1D134B2F37C54A7E330BFDA9E160AB520F960"
+      "sha256": "08E27E91A8684BE360CDFE269DB965EB852E6363C9FD6E21D64813F81C9A6BF3"
     },
     {
       "file": "search_pipeline.cuh",
@@ -233,8 +233,8 @@
     },
     {
       "file": "search_worker.cu",
-      "bytes": 78558,
-      "sha256": "708A9A4864DDAB05181415D1DF785649471AE8FE64CABF8B1847080C432564E1"
+      "bytes": 78816,
+      "sha256": "7F6B901A2E298153805B8BE2108EA92BA5F823458EBDACC04104B6CCD5296949"
     },
     {
       "file": "seed_schedule.h",

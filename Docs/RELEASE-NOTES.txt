@@ -1,3 +1,20 @@
+Prime Gap Scout 1.3.6
+====================
+
+Adds the GeForce RTX 40 cards (4060 to 4090, CUDA compute capability 8.9).
+Version 1.3.5 refused them: "this release admits sm86 or sm120 only".
+
+An RTX 40 runs the sm86 worker, the one of the RTX 30: the GPU code compiled
+for both families is identical. One table (pgn_cards.py) says which worker
+drives which card, and the worker itself admits capability 8.9.
+
+Nothing else changes: same search, same results, same files, same saved
+sessions. RTX 30 and RTX 50 cards behave as in 1.3.5.
+
+Qualification limit: the sm86 worker of this release ran real searches on an
+RTX 3090. No RTX 40 was available to the authors: the first reports of RTX 40
+owners are welcome.
+
 Prime Gap Scout 1.3.5
 ====================
 
