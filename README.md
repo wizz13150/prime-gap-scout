@@ -136,7 +136,7 @@ The public numeric domain is `[2^66, 2^95)`. Logical ranges may cross bit, minim
 
 All admitted 67–95-bit positions use the optimized width-specific CUDA implementations with prepared cached parameters. There is no automatic general arithmetic backend. The resident worker is reused across ordinary pieces; Pause and safe quit close it and release the GPU.
 
-CUDA workers target `sm_86` and `sm_120`. Consult the included validation record
+CUDA workers target `sm_86` (RTX 30 and RTX 40) and `sm_120` (RTX 50). An RTX 40 runs the `sm_86` worker: its compiled GPU code is identical. Consult the included validation record
 for the distinction between compilation, physical GPU execution, and complete
 application tests. Performance depends on hardware, clocks, interval and policy.
 Endpoint certification does not by itself establish a new exhaustive-coverage

@@ -149,12 +149,13 @@ def refresh_context(context):
         )
         if cc:
             from pgn68 import resolve_worker
+            from pgn_cards import engine_for_capability
 
             paths = {}
             for profile in (8, 16, 32, 64):
                 try:
                     paths[str(profile)] = str(
-                        resolve_worker(None, "sm" + str(cc).replace(".", ""), profile)
+                        resolve_worker(None, f"sm{engine_for_capability(cc)}", profile)
                     )
                 except RuntimeError:
                     pass

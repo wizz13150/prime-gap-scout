@@ -310,9 +310,9 @@ def run_diagnostic(gpu: int, output: Path) -> int:
         major, minor = I(), I()
         call("cuDeviceComputeCapability", C.byref(major), C.byref(minor), dev.value)
         sm = major.value * 10 + minor.value
-        if sm not in (86, 120):
+        if sm not in (86, 89, 120):
             raise ValueError(
-                "This qualified comparison supports sm86 and sm120; detected sm" + str(sm)
+                "This comparison supports RTX 30, RTX 40 and RTX 50 cards; detected sm" + str(sm)
             )
         name = C.create_string_buffer(256)
         call("cuDeviceGetName", C.cast(name, P), len(name), dev.value)

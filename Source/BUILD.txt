@@ -22,7 +22,8 @@ Ubuntu wheel (activate your Python virtual environment):
   CXX=g++-13 python build.py --proof-wheel dependencies/python_flint-0.7.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl --archs 86,120 --package
 
 If the matching proof runtime is already bundled, omit --proof-wheel.
-Use --archs86 or --archs120 to compile only one supported architecture.
+Use --archs 86 (RTX 30, RTX 40) or --archs 120 (RTX 50) to compile only one
+supported architecture.
 Results: build/windows/pgn68/ or build/ubuntu/pgn68/. Copy the COMPLETE directory.
 The native build permits four compiler tasks per architecture and does not
 modify GPU settings. Limit the selected architectures when building on a

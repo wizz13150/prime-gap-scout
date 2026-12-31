@@ -42,6 +42,7 @@ from pgn_queue import (
 from pgn_ui_service import MenuService
 from pgn_developer_diag import DeveloperRecorder
 from pgn_gpu_monitor import GpuClockMonitor
+from pgn_cards import engine_architecture
 from pgn_range_eta import measurement, retain
 from pgn_queue_control import apply_queue_request
 from pgn_exports import DerivedExports
@@ -49,8 +50,8 @@ from pgn_statistics import statistics_state
 
 
 def profile_candidates(args, device, api):
-    arch = f"sm{device['cc_major']}{device['cc_minor']}"
-    expected_arch = int(str(device["cc_major"]) + str(device["cc_minor"]))
+    expected_arch = engine_architecture(device)
+    arch = f"sm{expected_arch}"
     paths = []
     if args.worker:
         paths = [api.resolve_worker(args.worker)]
@@ -229,7 +230,7 @@ def _run(store, args, device, environment, gpu_info, api):
         try:
             eta_worker_paths[str(eta_k)] = str(
                 api.resolve_worker(
-                    None, f"sm{device['cc_major']}{device['cc_minor']}", eta_k
+                    None, f"sm{engine_architecture(device)}", eta_k
                 )
             )
         except RuntimeError:

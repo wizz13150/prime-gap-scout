@@ -43,6 +43,7 @@ if getattr(sys, "frozen", False) and (_ui_dir / "console_ui.py").is_file():
     Dashboard = sys.modules["console_ui"].Dashboard
 else:
     from console_ui import Dashboard
+from pgn_cards import SUPPORTED_CARDS, engine_architecture
 from pgn_launcher import launcher_requested
 from pgn_output import default_output_base, complete_counts_text, top_rows
 from pgn_session import SessionStore, SessionControllerLock, read_session_metadata
@@ -124,7 +125,7 @@ def apply_new_parameters(args, values):
 def argument_parser():
     parser = argparse.ArgumentParser(
         description="Local67..95-bit prime-gap search on one CUDA GPU; no PGN network submission.",
-        epilog="Searches67..95-bit ranges with automatic bit and threshold transitions. Native plans verify memory, effective threshold and worker identity before launch. GPU sm86 or sm120. No clock/power/fan changes.",
+        epilog="Searches67..95-bit ranges with automatic bit and threshold transitions. Native plans verify memory, effective threshold and worker identity before launch. GPU: RTX 30, RTX 40 or RTX 50. No clock/power/fan changes.",
     )
     parser.add_argument(
         "--version", action="version", version="Prime Gap Scout " + VERSION
@@ -299,7 +300,7 @@ def resolve_worker(explicit=None, architecture=None, profile=None):
             raise RuntimeError(f"Worker not found: {worker}")
         return worker
     extension = ".exe" if os.name == "nt" else ""
-    # Device-info is host-only, so an sm86 executable can enumerate an sm120 GPU.
+    # Device-info is host-only, so any engine can enumerate every card.
     names = (
         [f"pgn68-worker-{architecture}-k{profile}{extension}"]
         if profile is not None
@@ -370,9 +371,9 @@ def select_gpu(devices, index):
     if len(found) != 1:
         raise RuntimeError(f"GPU {index} is not visible; use --list-gpus")
     device = found[0]
-    if (device.get("cc_major"), device.get("cc_minor")) not in ((8, 6), (12, 0)):
+    if engine_architecture(device) is None:
         raise RuntimeError(
-            "Selected GPU is unsupported: this release admits sm86 or sm120 only"
+            "No engine for this graphics card. Supported: " + SUPPORTED_CARDS
         )
     uuid = device.get("uuid", "")
     if not re.fullmatch(
@@ -1519,7 +1520,7 @@ def _main(argv=None):
                 print("Actual output folder:", folder)
             if args.self_test or args.fermat_diagnostic:
                 worker = resolve_worker(
-                    args.worker, f"sm{device['cc_major']}{device['cc_minor']}", 64
+                    args.worker, f"sm{engine_architecture(device)}", 64
                 )
                 diagnostic = folder / ("diagnostic-" + str(time.time_ns()))
                 run_diagnostic(
