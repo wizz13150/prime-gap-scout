@@ -1,4 +1,52 @@
-# Release validation — 1.3.5
+# Release validation — 1.3.6
+
+Version 1.3.6 adds graphics cards. This record says what ran on a real card
+and what did not. The record of 1.3.5 follows unchanged.
+
+## Workers already published
+
+The RTX 50 workers (`sm120`, Windows and Ubuntu) are the files of 1.3.5,
+byte for byte; they were not rebuilt.
+
+The Windows `sm86` worker was rebuilt to admit capability 8.9 (RTX 40). Its
+GPU code was compared with the published 1.3.5 worker: 201 functions,
+23,433,472 bytes of instructions, no difference.
+
+## Real cards
+
+RTX 3090, Windows, packaged program and `sm86` worker: self-test passed;
+search of 30000000000000 positions from 200000000000000000000: 116 gaps of 960 or more,
+77,595,154,810 primality tests.
+
+RTX 4090, Windows, first run by an outside tester: 2,593 Gpos/s
+at 68 bits, 6.71 G tests/s. This is the first RTX 40 measurement.
+
+OpenCL worker on the RTX 3090 (selected by its identity; the program itself
+never gives this card to OpenCL): self-test passed; the same search returned
+116 gaps, the same gaps as the CUDA run.
+
+## Not run on a real card
+
+No RTX 20, GTX 16, GTX 10, Radeon RX or Intel Arc card was available. The
+`sm75` worker is compiled and its metadata is accepted by the program; its
+source edits are those of PGN Horizon. The OpenCL worker is the program of
+PGN Horizon with Scout's search. Neither is represented as qualified on its
+own hardware. No RTX 50 run was repeated: the files are those of 1.3.5.
+No Ubuntu run on a card was made for this record.
+
+## Checks without a card
+
+The Python suite passes 101 tests on Ubuntu, with 9 Windows-only tests
+skipped; the Windows-only tests were not run for this record.
+OpenCL arithmetic: 23,616 cases and 78,630 sieve roots with 15 seeded offsets
+each match the reference; 19 complete CPU scans match the Python sieve, prime
+bitmap and gaps; seven refusals pass, including missing FLINT.
+
+The Windows frontend of this release is frozen with a Python 3.12 that does
+not bundle the Universal C Runtime redistributable DLLs (`api-ms-win-*`,
+`ucrtbase.dll`); Windows 10 and 11 provide them.
+
+# Record of 1.3.5
 
 This record separates completed checks from hardware and flows that have not
 been exercised. Benchmark values in the README remain the retained GPU-active

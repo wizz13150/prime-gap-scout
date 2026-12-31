@@ -50,6 +50,7 @@ from pgn_cards import (
     engine_architecture,
     engine_name,
     join_inventories,
+    list_column,
 )
 from pgn_launcher import launcher_requested
 from pgn_output import default_output_base, complete_counts_text, top_rows
@@ -321,6 +322,7 @@ def resolve_worker(explicit=None, architecture=None, profile=None):
             else [
                 "pgn68-worker-sm86-k64" + extension,
                 "pgn68-worker-sm120-k64" + extension,
+                "pgn68-worker-sm75-k64" + extension,
                 "pgn68-worker-sm86" + extension,
                 "pgn68-worker-sm120" + extension,
                 "pgn68-worker" + extension,
@@ -816,6 +818,8 @@ def terminate_owned(process):
 
 
 def run_diagnostic(worker, environment, folder, benchmark=False):
+    if benchmark and "SCOUT_OPENCL_CARD" in environment:
+        raise RuntimeError("--fermat-diagnostic compares the CUDA engines only; this card runs the OpenCL engine")
     folder.mkdir(exist_ok=False)
     worker_sha = file_sha256(worker)
     mode = "--fermat-diagnostic" if benchmark else "--self-test"
@@ -1479,7 +1483,7 @@ def _main(argv=None):
             if args.list_gpus:
                 for dev in devices:
                     print(
-                        f"{dev['index']}: {dev['model']} | {capability_line(dev)} | {int(dev['vram_bytes'])//(1024*1024):,} MiB"
+                        f"{dev['index']}: {dev['model']} | {list_column(dev)} | {int(dev['vram_bytes'])//(1024*1024):,} MiB"
                     )
                 return 0
             if store:

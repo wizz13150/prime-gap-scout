@@ -11,7 +11,9 @@ sys.path[:0] = [str(SOURCE / "frontend"), str(SOURCE)]
 import build
 import pgn68
 import pgn_engine
-from pgn_cards import capability_line, engine_architecture, engine_for_capability, engine_name, join_inventories
+from pgn_cards import (capability_line, engine_architecture, engine_for_capability, engine_name, join_inventories,
+                       lease_name)
+from pgn_owned import GpuLease
 from pgn_idle_device import IdleCardProbe
 
 CARDS = {"RX 7900 XT": (0, 0, "opencl"), "RTX 2060": (7, 5, "sm75"), "RTX 3090": (8, 6, "sm86"),
@@ -61,7 +63,7 @@ class Cards(unittest.TestCase):
             args = type("Args", (), dict(worker=None, profile="auto"))
             with self.subTest(card=name), patch.object(pgn_engine, "module_metadata", metadata):
                 profiles = pgn_engine.profile_candidates(args, device(major, minor), Api)
-                self.assertEqual([k for k, _ in profiles], [64, 32, 16, 8])
+                self.assertEqual([k for k, _ in profiles], [64] if engine == "opencl" else [64, 32, 16, 8])
                 self.assertEqual(set(asked), {engine})
 
     def test_an_ambiguous_identity_is_refused(self):
@@ -78,6 +80,28 @@ class Cards(unittest.TestCase):
                          [(0, rtx["uuid"]), (1, same["uuid"]), (2, radeon["uuid"])])
         self.assertEqual(info["driver_version"], 12080)
         self.assertEqual(info["devices"], cards)
+
+    def test_a_card_given_to_opencl_keeps_its_place_in_the_list(self):
+        gtx, rtx = device(6, 1), device(8, 6, index=1, uuid="GPU-" + UUID.replace("1", "a"))
+        same = device(0, 0, uuid=gtx["uuid"].replace("GPU-", "OPENCL-UUID-"))
+        cards = join_inventories([({}, [gtx, rtx]), ({}, [same])])[1]
+        self.assertEqual([(card["index"], card["uuid"]) for card in cards], [(0, same["uuid"]), (1, rtx["uuid"])])
+
+    def test_a_radeon_named_by_its_slot_gets_a_lease_file(self):
+        self.assertEqual(lease_name("OPENCL-PCI-0000:0b:00.0"), "OPENCL-PCI-0000-0b-00-0")
+        self.assertEqual(lease_name("GPU-" + UUID), "GPU-" + UUID)
+        with tempfile.TemporaryDirectory() as folder:
+            lease = GpuLease("OPENCL-PCI-0000:0b:00.0", registry_root=folder)
+            self.assertEqual(lease.registry.name, "OPENCL-PCI-0000-0b-00-0.json")
+            self.assertEqual(lease.uuid, "OPENCL-PCI-0000:0b:00.0")
+        with self.assertRaisesRegex(ValueError, "Invalid GPU lease identity"):
+            GpuLease("GPU-../x")
+
+    def test_the_opencl_engine_has_one_profile(self):
+        class Arguments:
+            worker, profile = None, "32"
+        with self.assertRaisesRegex(RuntimeError, "one profile"):
+            pgn_engine.profile_candidates(Arguments, device(0, 0), pgn68)
 
     def test_a_computer_without_nvidia_driver_still_shows_its_radeon(self):
         missing = RuntimeError("no CUDA driver")

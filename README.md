@@ -1,6 +1,7 @@
 # Prime Gap Scout
 
-A standalone NVIDIA CUDA searcher for prime gaps in **67–95-bit integer ranges**.
+A standalone GPU searcher for prime gaps in **67–95-bit integer ranges**: CUDA on
+NVIDIA RTX and GTX 16 cards, OpenCL on Radeon, Intel Arc and GTX 10 cards.
 It includes a keyboard-and-mouse terminal interface, saved ranges, resumable
 checkpoints, reports, and local developer diagnostics. No wallet, pool, or
 blockchain connection is required.
@@ -21,20 +22,28 @@ or grant additional licensing rights.
 
 ## Downloads
 
-**Stable release: [v1.3.5](https://github.com/wizz13150/prime-gap-scout/releases/tag/v1.3.5)**
+**Stable release: [v1.3.6](https://github.com/wizz13150/prime-gap-scout/releases/tag/v1.3.6)**
 
-- [Windows x64](https://github.com/wizz13150/prime-gap-scout/releases/download/v1.3.5/PrimeGapScout-1.3.5-Windows-x64.zip)
-- [Ubuntu 24.04 x64](https://github.com/wizz13150/prime-gap-scout/releases/download/v1.3.5/PrimeGapScout-1.3.5-Ubuntu-x64.tar.gz)
-- [Complete package with source and both platforms](https://github.com/wizz13150/prime-gap-scout/releases/download/v1.3.5/PrimeGapScout-1.3.5-Complete.zip)
-- [SHA-256 checksums](https://github.com/wizz13150/prime-gap-scout/releases/download/v1.3.5/SHA256SUMS.txt)
+- [Windows x64](https://github.com/wizz13150/prime-gap-scout/releases/download/v1.3.6/PrimeGapScout-1.3.6-Windows-x64.zip)
+- [Ubuntu 24.04 x64](https://github.com/wizz13150/prime-gap-scout/releases/download/v1.3.6/PrimeGapScout-1.3.6-Ubuntu-x64.tar.gz)
+- [Complete package with source and both platforms](https://github.com/wizz13150/prime-gap-scout/releases/download/v1.3.6/PrimeGapScout-1.3.6-Complete.zip)
+- [SHA-256 checksums](https://github.com/wizz13150/prime-gap-scout/releases/download/v1.3.6/SHA256SUMS.txt)
 
 ## Packages and first launch
 
 The complete distribution contains portable **Windows x64** and **Ubuntu 24.04
 x86_64** applications, corresponding source, launchers, build instructions,
 licenses, and validation records. Extract the complete package before starting.
-The application needs a compatible NVIDIA driver. The prebuilt searcher does
-not require Python or the CUDA Toolkit to be installed.
+The application needs the current driver of the graphics card (NVIDIA, AMD or
+Intel). The prebuilt searcher does not require Python or the CUDA Toolkit to be
+installed.
+
+Graphics cards, the same list as PGN Horizon:
+
+- GeForce RTX 50, RTX 40 and RTX 30;
+- GeForce RTX 20 (2060 to 2080 Ti) and GTX 16 (1650 to 1660 Ti);
+- NVIDIA workstation cards of the same generations (RTX A2000 to A6000, RTX Ada, RTX PRO Blackwell);
+- GeForce GTX 10 (1070 to 1080 Ti), Radeon RX 9000, 7000 and 6000, Intel Arc A580 to B580: through OpenCL.
 
 - Windows: open `Windows/Start-PGN68.cmd`.
 - Ubuntu: run `chmod +x Start-PGN68.sh` and `./Start-PGN68.sh` in `Ubuntu`.
@@ -59,6 +68,11 @@ parsed as an exact integer: `2e20` is exactly `200000000000000000000`.
 
 Results default to a `results` directory beside the application. Keep the entire
 application directory, including worker metadata and runtime libraries.
+
+## New in 1.3.6
+
+More graphics cards: RTX 40, RTX 20, GTX 16, and through OpenCL GTX 10, Radeon RX
+and Intel Arc (list above). RTX 30 and RTX 50 cards behave as in 1.3.5.
 
 ## Included fixes in 1.3.5
 
@@ -136,7 +150,7 @@ The public numeric domain is `[2^66, 2^95)`. Logical ranges may cross bit, minim
 
 All admitted 67–95-bit positions use the optimized width-specific CUDA implementations with prepared cached parameters. There is no automatic general arithmetic backend. The resident worker is reused across ordinary pieces; Pause and safe quit close it and release the GPU.
 
-CUDA workers target `sm_75` (RTX 20 and GTX 16), `sm_86` (RTX 30 and RTX 40) and `sm_120` (RTX 50). The `sm_75` worker uses a smaller sieve segment, because these cards have 64 KiB of shared memory per block. Consult the included validation record
+CUDA workers target `sm_75` (RTX 20 and GTX 16), `sm_86` (RTX 30 and RTX 40) and `sm_120` (RTX 50). The `sm_75` worker uses a smaller sieve segment, because these cards have 64 KiB of shared memory per block. Radeon RX, Intel Arc and GTX 10 cards run the OpenCL worker, which returns the same gaps with the same exact endpoint proofs. Consult the included validation record
 for the distinction between compilation, physical GPU execution, and complete
 application tests. Performance depends on hardware, clocks, interval and policy.
 Endpoint certification does not by itself establish a new exhaustive-coverage
@@ -164,4 +178,4 @@ and [third-party notices](Source/THIRD-PARTY-NOTICES.txt). File and data format
 identifiers needed for existing sessions remain stable. Launcher filenames are
 retained for compatibility; they do not restrict the supported bit width.
 
-The downloadable stable release is **1.3.5**. Versions 1.3.3 and 1.3.4 remain withdrawn. The software never uploads reports automatically.
+The downloadable stable release is **1.3.6**. Versions 1.3.3 and 1.3.4 remain withdrawn. The software never uploads reports automatically.

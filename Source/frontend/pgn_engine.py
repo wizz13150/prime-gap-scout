@@ -42,7 +42,7 @@ from pgn_queue import (
 from pgn_ui_service import MenuService
 from pgn_developer_diag import DeveloperRecorder
 from pgn_gpu_monitor import GpuClockMonitor
-from pgn_cards import engine_architecture, engine_name
+from pgn_cards import OPENCL, engine_architecture, engine_name
 from pgn_range_eta import measurement, retain
 from pgn_queue_control import apply_queue_request
 from pgn_exports import DerivedExports
@@ -56,7 +56,10 @@ def profile_candidates(args, device, api):
     if args.worker:
         paths = [api.resolve_worker(args.worker)]
     else:
-        for k in (64, 32, 16, 8):
+        profiles = (64,) if expected_arch == OPENCL else (64, 32, 16, 8)
+        if args.profile != "auto" and int(args.profile) not in profiles:
+            raise RuntimeError("The OpenCL engine has one profile: 64 (or auto)")
+        for k in profiles:
             if args.profile != "auto" and int(args.profile) != k:
                 continue
             try:

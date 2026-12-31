@@ -240,7 +240,7 @@ def module_metadata(worker):
     m["image_sha256"] = _digest(m.get("image_sha256"))
     m["source_manifest_sha256"] = _digest(m.get("source_manifest_sha256"))
     if int(m.get("profile_k", 0)) not in (8, 16, 32, 64) or int(
-        m.get("build_arch", 0)
+        m.get("build_arch", -1)
     ) not in ENGINE_ARCHITECTURES:
         raise ValueError("Invalid module profile/architecture metadata")
     if file_digest(worker, release_artifact=True) != m["image_sha256"]:
@@ -308,7 +308,7 @@ def bind_plan(raw, metadata, observed_sha, start, length, gap, pin=None):
     ):
         raise ValueError("Native plan input echo mismatch")
     if int(raw.get("profile_k", 0)) != int(metadata["profile_k"]) or int(
-        raw.get("build_arch", 0)
+        raw.get("build_arch", -1)
     ) != int(metadata["build_arch"]):
         raise ValueError("Native plan/image profile or architecture mismatch")
     if observed_sha != metadata["image_sha256"]:

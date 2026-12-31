@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -1207,10 +1208,21 @@ bool supportsOpencl(const Device &device) {
            device.max_work_group_size >= (isIrisXe(device) ? lanes : cardSieveLanes);
 }
 
-bool scoutCudaCard(const Device &device) {
-    const auto &cc = device.compute_capability;
-    return device.vendor_id == 0x10de &&
-           (cc.empty() || cc == "7.5" || cc == "8.6" || cc == "8.9" || cc == "12.0");
+// The cards Horizon gives its OpenCL engine (horizon_hardware_probe): Radeon, Arc, and the GTX 1070 and 1080 families.
+bool scoutOpenclCard(const Device &device) {
+    if (device.vendor_id == 0x1002 || device.vendor_id == 0x8086)
+        return true;
+    if (device.vendor_id != 0x10de || device.compute_capability != "6.1")
+        return false;
+    std::string name = device.name;
+    for (auto &letter : name)
+        letter = static_cast<char>(std::tolower(static_cast<unsigned char>(letter)));
+    if (name.rfind("nvidia ", 0) == 0)
+        name.erase(0, 7);
+    while (!name.empty() && name.back() == ' ')
+        name.pop_back();
+    return name == "geforce gtx 1070" || name == "geforce gtx 1070 ti" || name == "geforce gtx 1080" ||
+           name == "geforce gtx 1080 ti";
 }
 
 std::string cardIdentity(const Device &device) {
@@ -1229,7 +1241,7 @@ int printDeviceInfo() {
     }
     if (runtime) {
         for (const auto &device : runtime->devices()) {
-            if (device.discrete && supportsOpencl(device) && !scoutCudaCard(device) &&
+            if (device.discrete && supportsOpencl(device) && scoutOpenclCard(device) &&
                 !cardIdentity(device).empty())
                 cards.push_back(&device);
         }

@@ -16,6 +16,8 @@ import sys
 import time
 import hashlib
 
+from pgn_cards import lease_name
+
 
 def _atomic(path, value):
     temporary = path.with_suffix(".pending")
@@ -94,7 +96,8 @@ def image_hash(path):
 
 class GpuLease:
     def __init__(self, uuid, registry_root=None):
-        if not re.fullmatch(r"[A-Za-z0-9-]{1,100}", uuid):
+        self.name = lease_name(uuid)
+        if not re.fullmatch(r"[A-Za-z0-9-]{1,100}", self.name):
             raise ValueError("Invalid GPU lease identity")
         self.uuid = uuid
         self.handle = None
@@ -110,13 +113,13 @@ class GpuLease:
             )
         )
         root.mkdir(parents=True, exist_ok=True)
-        self.registry = root / (uuid + ".json")
-        self.lock_path = root / (uuid + ".lock")
+        self.registry = root / (self.name + ".json")
+        self.lock_path = root / (self.name + ".lock")
 
     def acquire(self):
         if os.name == "nt":
             self.k, self.T = _kernel()
-            self.handle = _check(self.k.CreateMutexW(None, False, "Global\\PGN68-GPU-" + self.uuid))
+            self.handle = _check(self.k.CreateMutexW(None, False, "Global\\PGN68-GPU-" + self.name))
             result = self.k.WaitForSingleObject(self.handle, 0)
             if result not in (0, 128):
                 self.k.CloseHandle(self.handle)

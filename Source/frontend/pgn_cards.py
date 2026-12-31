@@ -30,6 +30,13 @@ def capability_line(device):
     return f"CUDA capability: {device['cc_major']}.{device['cc_minor']}"
 
 
+def list_column(device):
+    """The engine column of --list-gpus: unchanged since 1.3.5 for the CUDA cards."""
+    if engine_architecture(device) == OPENCL:
+        return "OpenCL"
+    return f"sm{device['cc_major']}{device['cc_minor']}"
+
+
 def engine_for_capability(text):
     """The engine name from a saved compute capability such as "8.6", or None."""
     parts = re.fullmatch(r"(\d+)\.(\d+)", str(text))
@@ -48,6 +55,12 @@ def card_environment(device):
     raise RuntimeError("The engine did not provide the identity of this card; refusing ambiguous GPU selection")
 
 
+def lease_name(identity):
+    """The card identity as a file name: an OPENCL-PCI identity holds ':' and '.'."""
+    identity = str(identity)
+    return identity.replace(":", "-").replace(".", "-") if _OPENCL_CARD.fullmatch(identity) else identity
+
+
 def join_inventories(answers):
     """One list from every engine: (info, devices) or the error of an engine without its driver."""
     found = [answer for answer in answers if not isinstance(answer, Exception)]
@@ -56,9 +69,14 @@ def join_inventories(answers):
             if isinstance(answer, Exception):
                 raise answer
     listed = [card for _, devices in found for card in devices]
-    opencl = {card["uuid"].removeprefix("OPENCL-UUID-").lower() for card in listed if engine_architecture(card) == OPENCL}
-    # The CUDA engines also name a GTX 10 that only the OpenCL engine drives: it appears once.
-    cards = [card for card in listed
-             if engine_architecture(card) is not None or card["uuid"].removeprefix("GPU-").lower() not in opencl]
+    opencl = {card["uuid"].removeprefix("OPENCL-UUID-").lower(): card
+              for card in listed if engine_architecture(card) == OPENCL}
+    # The CUDA engines also name a GTX 10 that only the OpenCL engine drives: it appears once, at its CUDA place.
+    cards = []
+    for card in listed:
+        if engine_architecture(card) is None:
+            card = opencl.get(card["uuid"].removeprefix("GPU-").lower(), card)
+        if not any(card is placed for placed in cards):
+            cards.append(card)
     cards = [dict(card, index=index) for index, card in enumerate(cards)]
     return dict(found[0][0] if found else {}, devices=cards), cards

@@ -329,8 +329,8 @@ def package():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "--archs", default="75,86,120",
-        help="Comma-separated targets: 0 for OpenCL, 75,86,120 for CUDA (default 75,86,120)",
+        "--archs", default="0,75,86,120",
+        help="Comma-separated targets: 0 for OpenCL, 75,86,120 for CUDA (default 0,75,86,120)",
     )
     parser.add_argument(
         "--package",
